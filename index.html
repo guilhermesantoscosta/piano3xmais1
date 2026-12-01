@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Collatz Synth</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body { font-family: sans-serif; background: #121212; color: #eee; margin: 0; padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .barra { display: flex; gap: 8px; width: 100%; max-width: 440px; align-items: center; justify-content: space-between; background: #1e1e1e; padding: 10px; border-radius: 8px; }
+  input[type="number"] { width: 70px; background: #111; border: 1px solid #444; color: #4caf50; font-size: 1.1rem; font-weight: bold; text-align: center; padding: 6px; border-radius: 6px; }
+  button { background: #333; color: #fff; border: none; border-radius: 6px; width: 36px; height: 36px; font-size: 1.2rem; font-weight: bold; }
+  canvas { width: 100%; max-width: 440px; height: 90px; background: #181818; border-radius: 8px; }
+  .teclado { position: relative; display: flex; width: 100%; max-width: 440px; height: 180px; touch-action: none; }
+  .branca { flex: 1; background: #eee; border: 1px solid #222; border-radius: 0 0 6px 6px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; color: #222; font-weight: bold; font-size: 0.75rem; }
+  .branca.ativa { background: #4caf50; color: #fff; }
+  .preta { position: absolute; width: 8.5%; height: 58%; background: #181818; border-radius: 0 0 4px 4px; z-index: 2; }
+  .preta.ativa { background: #2e7d32; }
+</style>
+</head>
+<body>
+
+<div class="barra">
+  <div style="display:flex; gap:4px; align-items:center;">
+    <span>x₀:</span>
+    <button id="menos">-</button>
+    <input type="number" id="x0" value="27" inputmode="decimal">
+    <button id="mais">+</button>
+  </div>
+  <label style="font-size:0.8rem;">Harm: <input type="range" id="harm" min="4" max="32" value="16" style="width:90px; accent-color:#4caf50;"></label>
+</div>
+
+<canvas id="onda" width="300" height="90"></canvas>
+<div class="teclado" id="teclado"></div>
+
+<script>
+const elX0 = document.getElementById('x0'), elHarm = document.getElementById('harm'), teclado = document.getElementById('teclado');
+const ctx = document.getElementById('onda').getContext('2d');
+let audioCtx, wave, ativas = new Map();
+
+const NOTAS = [
+  {n:'C',s:0},{n:'C#',s:1,p:0},{n:'D',s:2},{n:'D#',s:3,p:1},{n:'E',s:4},
+  {n:'F',s:5},{n:'F#',s:6,p:3},{n:'G',s:7},{n:'G#',s:8,p:4},{n:'A',s:9},{n:'A#',s:10,p:5},{n:'B',s:11},{n:'C2',s:12}
+];
+
+const f = x => ((2 * x + 1) * (2 - Math.cos(Math.PI * x)) - 1) / 4;
+
+function atualizar() {
+  let x = parseFloat(elX0.value) || 1, N = +elHarm.value, orb = [];
+  for (let i = 0; i < N; i++) {
+    x = f(x);
+    if (!isFinite(x) || Math.abs(x) > 1e8) x = 1;
+    orb.push(Math.abs(x));
+  }
+  const max = Math.max(...orb, 1e-6), amps = orb.map(v => v / max);
+
+  // Desenha forma de onda
+  ctx.clearRect(0, 0, 300, 90);
+  ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 2; ctx.beginPath();
+  let pico = 1e-6, pts = [];
+  for (let i = 0; i < 100; i++) {
+    let s = amps.reduce((acc, a, k) => acc + a * Math.sin(2 * Math.PI * (k + 1) * (i / 100)), 0);
+    pts.push(s);
+    if (Math.abs(s) > pico) pico = Math.abs(s);
+  }
+  pts.forEach((v, i) => {
+    const px = (i / 99) * 300, py = 45 - (v / pico) * 38;
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  });
+  ctx.stroke();
+
+  if (audioCtx) {
+    const imag = new Float32Array(N + 1);
+    amps.forEach((a, k) => imag[k + 1] = a);
+    wave = audioCtx.createPeriodicWave(new Float32Array(N + 1), imag);
+    ativas.forEach(v => v.osc.setPeriodicWave(wave));
+  }
+}
+
+function tocar(nota, el) {
+  if (!audioCtx) { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); atualizar(); }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (ativas.has(nota.n)) return;
+
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(), t = audioCtx.currentTime;
+  osc.frequency.value = 440 * Math.pow(2, (48 + nota.s - 69) / 12);
+  if (wave) osc.setPeriodicWave(wave);
+
+  gain.gain.setValueAtTime(0.001, t);
+  gain.gain.linearRampToValueAtTime(0.25, t + 0.015);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t);
+
+  ativas.set(nota.n, { osc, gain });
+  el.classList.add('ativa');
+}
+
+function parar(nota, el) {
+  const v = ativas.get(nota.n);
+  if (!v) return;
+  const t = audioCtx.currentTime;
+  v.gain.gain.setTargetAtTime(0.0001, t, 0.06);
+  v.osc.stop(t + 0.25);
+  ativas.delete(nota.n);
+  el.classList.remove('ativa');
+}
+
+NOTAS.forEach(nota => {
+  const d = document.createElement('div');
+  d.className = nota.p !== undefined ? 'preta' : 'branca';
+  if (nota.p !== undefined) d.style.left = `calc(${(nota.p + 1) * 12.5}% - 4.25%)`;
+  else d.textContent = nota.n;
+
+  d.onpointerdown = e => { e.preventDefault(); d.releasePointerCapture(e.pointerId); tocar(nota, d); };
+  d.onpointerenter = e => { if (e.buttons > 0) tocar(nota, d); };
+  d.onpointerup = d.onpointerleave = d.onpointercancel = () => parar(nota, d);
+  teclado.appendChild(d);
+});
+
+document.getElementById('menos').onclick = () => { elX0.value = (+elX0.value || 0) - 1; atualizar(); };
+document.getElementById('mais').onclick = () => { elX0.value = (+elX0.value || 0) + 1; atualizar(); };
+elX0.oninput = elHarm.oninput = atualizar;
+atualizar();
+</script>
+</body>
+</html>
